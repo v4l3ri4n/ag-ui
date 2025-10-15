@@ -38,6 +38,7 @@ export interface MastraAgentConfig extends AgentConfig {
 }
 
 interface MastraAgentStreamOptions {
+  onStepStart?: (messageId: string | undefined) => void;
   onTextPart?: (text: string) => void;
   onFinishMessagePart?: () => void;
   onToolCallPart?: (streamPart: { toolCallId: string; toolName: string; args: any }) => void;
@@ -59,7 +60,8 @@ export class MastraAgent extends AbstractAgent {
   }
 
   run(input: RunAgentInput): Observable<BaseEvent> {
-    let messageId = randomUUID();
+    let messageId = randomUUID() as string;
+    let hasEmittedTextPartEvents = false; // Track if we've emitted any text events
 
     return new Observable<BaseEvent>((subscriber) => {
       const run = async () => {
@@ -110,7 +112,17 @@ export class MastraAgent extends AbstractAgent {
 
         try {
           await this.streamMastraAgent(input, {
+            onStepStart: (currentMessageId) => {
+              if (currentMessageId) {
+                // Debug log if messageId changed after emitting events
+                if (hasEmittedTextPartEvents && messageId !== currentMessageId) {
+                  console.warn(`MessageId changed from ${messageId} to ${currentMessageId} after emitting events. This may indicate an event ordering issue.`);
+                }
+                messageId = currentMessageId;
+              }
+            },
             onTextPart: (text) => {
+              hasEmittedTextPartEvents = true; // Mark that we've started emitting text events
               const event: TextMessageChunkEvent = {
                 type: EventType.TEXT_MESSAGE_CHUNK,
                 role: "assistant",
@@ -154,6 +166,7 @@ export class MastraAgent extends AbstractAgent {
             },
             onFinishMessagePart: async () => {
               messageId = randomUUID();
+              hasEmittedTextPartEvents = false; // Reset for next message
             },
             onError: (error) => {
               console.error("error", error);
@@ -228,6 +241,7 @@ export class MastraAgent extends AbstractAgent {
   private async streamMastraAgent(
     { threadId, runId, messages, tools, context: inputContext }: RunAgentInput,
     {
+      onStepStart,
       onTextPart,
       onFinishMessagePart,
       onToolCallPart,
@@ -269,6 +283,10 @@ export class MastraAgent extends AbstractAgent {
         if (response && typeof response === "object") {
           for await (const chunk of response.fullStream) {
             switch (chunk.type) {
+              case "step-start": {
+                onStepStart?.(chunk.payload.messageId);
+                break;
+              }
               case "text-delta": {
                 onTextPart?.(chunk.payload.text);
                 break;
@@ -324,6 +342,10 @@ export class MastraAgent extends AbstractAgent {
           await response.processDataStream({
             onChunk: async (chunk) => {
               switch (chunk.type) {
+                case "step-start": {
+                  onStepStart?.(chunk.payload.messageId);
+                  break;
+                }
                 case "text-delta": {
                   onTextPart?.(chunk.payload.text);
                   break;
